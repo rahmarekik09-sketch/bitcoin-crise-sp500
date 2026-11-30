@@ -545,7 +545,133 @@ ggsave("fig/07_baisse.png", graph_baisse, width = 14, height = 7, dpi = 150)
 
 
 # 8. ROBUSTESSE ---------------------------------------------------------------
-# À compléter
+# Question : nos résultats tiennent-ils si on change les choix faits plus haut
+# (seuil de crise, retard de Newey-West, taille de la fenêtre) ou si on retire
+# la crise du COVID, qui domine l'échantillon ?
+
+## 8.1 Fonction qui refait l'analyse pour un réglage donné ---------------------
+# nom     : nom du scénario
+# seuil   : seuil de crise (-0.10 = -10 % sous le plus haut)
+# retard  : retard de Newey-West
+# exclure : TRUE pour les jours à retirer de l'échantillon
+# Elle renvoie : corrélation en crise et hors crise, sensibilité en crise
+# (avec son intervalle à 95 %) et l'écart de perte cumulée en crise entre le
+# portefeuille à 10 % de Bitcoin et le S&P 500 seul.
+analyser <- function(nom, seuil = -0.10, retard = 5,
+                     exclure = rep(FALSE, nrow(donnees))) {
+  d <- donnees |>
+    mutate(crise = (sp_close / cummax(sp_close) - 1) <= seuil) |>
+    filter(!exclure) |>                              # retrait APRÈS la crise
+    mutate(crise_num = as.integer(crise))
+
+  mod  <- lm(r_btc ~ r_sp * crise_num, data = d)
+  V    <- NeweyWest(mod, lag = retard, prewhite = FALSE)
+  coef_mod <- coef(mod)
+  beta_c <- coef_mod[["r_sp"]] + coef_mod[["r_sp:crise_num"]]
+  se_c   <- sqrt(V["r_sp", "r_sp"] +
+                 V["r_sp:crise_num", "r_sp:crise_num"] +
+                 2 * V["r_sp", "r_sp:crise_num"])
+
+  # Perte cumulée sur les jours de crise : portefeuille 10 % Bitcoin - S&P seul
+  s_sp  <- exp(d$r_sp[d$crise])  - 1
+  s_btc <- exp(d$r_btc[d$crise]) - 1
+  cumul <- function(w) prod(1 + (1 - w) * s_sp + w * s_btc) - 1
+
+  tibble(scenario          = nom,
+         jours_crise       = sum(d$crise),
+         correl_crise      = cor(d$r_sp[d$crise],  d$r_btc[d$crise]),
+         correl_hors       = cor(d$r_sp[!d$crise], d$r_btc[!d$crise]),
+         beta_crise        = beta_c,
+         ic_bas            = beta_c - 1.96 * se_c,
+         ic_haut           = beta_c + 1.96 * se_c,
+         ecart_cumul_crise = cumul(0.10) - cumul(0))
+}
+
+## 8.2 Jours du COVID à retirer ------------------------------------------------
+# On retire tout le cycle « sommet -> retour au sommet » qui contient le creux
+# de 2020 (de février à août 2020 environ), pas seulement les jours sous -10 %.
+idx_2020 <- which(format(donnees$date, "%Y") == "2020")
+i_creux  <- idx_2020[which.min(donnees$baisse[idx_2020])]   # creux de 2020
+cycle    <- cumsum(donnees$baisse == 0)                     # cycles de plus hauts
+exclure_covid <- cycle == cycle[i_creux]
+
+cat("Jours retirés pour « sans le COVID » :", sum(exclure_covid), "\n")
+
+## 8.3 Les scénarios ------------------------------------------------------------
+robustesse <- bind_rows(
+  analyser("Référence (seuil -10 %)"),
+  analyser("Seuil -5 %",  seuil = -0.05),
+  analyser("Seuil -15 %", seuil = -0.15),
+  analyser("Seuil -20 %", seuil = -0.20),
+  analyser("Sans le COVID", exclure = exclure_covid),
+  analyser("Newey-West retard 10", retard = 10),
+  analyser("Newey-West retard 20", retard = 20)
+) |>
+  mutate(scenario          = factor(scenario, levels = unique(scenario)),
+         ecart_correlation = correl_crise - correl_hors)
+
+robustesse |>
+  mutate(across(c(correl_crise, correl_hors, ecart_correlation,
+                  beta_crise, ic_bas, ic_haut), ~ round(.x, 2)),
+         ecart_cumul_crise = percent(ecart_cumul_crise, accuracy = 0.1)) |>
+  print(width = Inf)
+
+write_csv(robustesse, "data/robustesse.csv")
+
+## 8.4 Autres fenêtres pour la corrélation glissante ---------------------------
+fenetres <- c(30, 60, 120, 250)       # environ 1, 3, 6 et 12 mois
+
+robustesse_fenetres <- bind_rows(lapply(fenetres, function(f) {
+  donnees |>
+    mutate(correl = rollapplyr(cbind(r_sp, r_btc),
+                               width = f,
+                               FUN = function(x) cor(x[, 1], x[, 2]),
+                               by.column = FALSE,
+                               fill = NA)) |>
+    filter(!is.na(correl)) |>
+    group_by(regime) |>
+    summarise(correl_moyenne = mean(correl), .groups = "drop") |>
+    mutate(fenetre = f)
+})) |>
+  pivot_wider(names_from = regime, values_from = correl_moyenne) |>
+  rename(correl_crise = Crise, correl_hors_crise = `Hors crise`) |>
+  mutate(ecart = correl_crise - correl_hors_crise)
+
+robustesse_fenetres |>
+  mutate(across(-fenetre, ~ round(.x, 2))) |>
+  print()
+
+write_csv(robustesse_fenetres, "data/robustesse_fenetres.csv")
+
+## 8.5 Graphique 1 : la corrélation monte-t-elle en crise ? --------------------
+graph_rob_corr <- ggplot(robustesse, aes(ecart_correlation, fct_rev(scenario))) +
+  geom_vline(xintercept = 0, linetype = "dashed",    # 0 = pas de différence
+             colour = couleurs[["Crise"]], linewidth = 1) +
+  geom_point(colour = couleurs[["Bitcoin"]], size = 6) +
+  labs(title    = "La corrélation monte-t-elle en crise ?",
+       subtitle = "Corrélation en crise moins hors crise ; positif = le Bitcoin suit davantage le S&P 500",
+       x = "Écart de corrélation", y = NULL,
+       caption = "Source : Yahoo Finance")
+
+print(graph_rob_corr)
+ggsave("fig/08_robustesse_correlation.png", graph_rob_corr,
+       width = 14, height = 7, dpi = 150)
+
+## 8.6 Graphique 2 : sensibilité du Bitcoin en crise ----------------------------
+graph_rob_beta <- ggplot(robustesse, aes(beta_crise, fct_rev(scenario))) +
+  geom_vline(xintercept = 1, linetype = "dashed",    # 1 = le Bitcoin suit 1 pour 1
+             colour = couleurs[["Crise"]], linewidth = 1) +
+  geom_linerange(aes(xmin = ic_bas, xmax = ic_haut), orientation = "y",
+                 colour = couleurs[["Bitcoin"]], linewidth = 2) +
+  geom_point(colour = couleurs[["Bitcoin"]], size = 6) +
+  labs(title    = "Sensibilité du Bitcoin au S&P 500 en crise",
+       subtitle = "Point = estimation ; trait = intervalle à 95 % ; tirets = 1 pour 1",
+       x = "Sensibilité (β en crise)", y = NULL,
+       caption = "Source : Yahoo Finance")
+
+print(graph_rob_beta)
+ggsave("fig/08_robustesse_beta.png", graph_rob_beta,
+       width = 14, height = 7, dpi = 150)
 
 
 # 9. EXPORT -------------------------------------------------------------------
