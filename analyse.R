@@ -64,7 +64,90 @@ theme_set(theme_poster)                    # appliqué à tous les graphiques
 
 
 # 2. DONNÉES ------------------------------------------------------------------
-# À compléter
+
+## 2.1 Téléchargement avec solution de secours --------------------------------
+# La fonction télécharge un cours, le sauvegarde en CSV, et relit ce CSV
+# si le téléchargement échoue
+telecharger <- function(symbole, fichier) {
+  tryCatch(
+    {
+      brut <- getSymbols(symbole, src = "yahoo",         # source : Yahoo
+                         from = date_debut, to = date_fin,
+                         auto.assign = FALSE)            # résultat dans brut
+      tableau <- tibble(date  = as.Date(index(brut)),    # dates
+                        close = as.numeric(Cl(brut)))    # cours de clôture
+      write_csv(tableau, fichier)                        # copie de secours
+      message("Téléchargement réussi : ", symbole)
+      tableau                                            # valeur renvoyée
+    },
+    error = function(e) {                                # en cas d'échec
+      if (!file.exists(fichier)) {
+        stop("Téléchargement impossible et aucun CSV : ", fichier)
+      }
+      message("Téléchargement impossible, lecture du CSV : ", fichier)
+      read_csv(fichier, col_types = cols(date  = col_date(),
+                                         close = col_double()))
+    }
+  )
+}
+
+sp_brut  <- telecharger("^GSPC",   "data/sp500.csv")
+btc_brut <- telecharger("BTC-USD", "data/btc.csv")
+
+## 2.2 Doublons et période ----------------------------------------------------
+# Nombre de dates répétées dans chaque source
+doublons <- c(sp500 = sum(duplicated(sp_brut$date)),
+              btc   = sum(duplicated(btc_brut$date)))
+
+sp <- sp_brut |>
+  filter(date >= date_debut, date < date_fin) |>   # jour en cours exclu
+  distinct(date, .keep_all = TRUE) |>              # une ligne par date
+  rename(sp_close = close)
+
+btc <- btc_brut |>
+  filter(date >= date_debut, date < date_fin) |>
+  distinct(date, .keep_all = TRUE) |>
+  rename(btc_close = close)
+
+## 2.3 Alignement des dates ----------------------------------------------------
+# Jointure interne AVANT les rendements : on garde les dates communes.
+# Le rendement du Bitcoin du lundi couvre ainsi vendredi -> lundi,
+# exactement comme celui du S&P 500
+prix <- inner_join(sp, btc, by = "date") |>
+  arrange(date)                                    # ordre chronologique
+
+## 2.4 Contrôle qualité --------------------------------------------------------
+valeurs_manquantes <- colSums(is.na(prix))         # NA par colonne
+dates_perdues      <- nrow(sp) - nrow(prix)        # dates S&P sans Bitcoin
+
+cat("Lignes :", nrow(prix), "\n")
+cat("Période :", format(min(prix$date)), "à", format(max(prix$date)), "\n")
+cat("Dates S&P 500 sans cours Bitcoin :", dates_perdues, "\n")
+cat("Doublons de dates :\n")
+print(doublons)
+cat("Valeurs manquantes :\n")
+print(valeurs_manquantes)
+
+## 2.5 Rendements logarithmiques -----------------------------------------------
+# Les jours sans cours sont retirés (on n'invente pas de prix) : le rendement
+# suivant couvre alors la même durée pour les deux actifs
+donnees <- prix |>
+  drop_na(sp_close, btc_close) |>
+  mutate(r_sp  = log(sp_close  / lag(sp_close)),   # rendement S&P 500
+         r_btc = log(btc_close / lag(btc_close))) |>
+  drop_na(r_sp, r_btc)                             # 1re ligne sans rendement
+
+## 2.6 Valeurs extrêmes --------------------------------------------------------
+# Repérées à plus de 4 écarts-types de la moyenne, mais NON supprimées :
+# les jours de crise sont justement des valeurs extrêmes
+donnees <- donnees |>
+  mutate(extreme = abs(r_sp  - mean(r_sp))  > 4 * sd(r_sp) |
+                   abs(r_btc - mean(r_btc)) > 4 * sd(r_btc))
+
+cat("Jours extrêmes conservés :", sum(donnees$extreme), "\n")
+print(donnees |> filter(extreme) |> select(date, r_sp, r_btc), n = Inf)
+
+write_csv(donnees, "data/donnees_propres.csv")     # tableau final
 
 
 # 3. DÉFINITION DE LA CRISE ---------------------------------------------------
