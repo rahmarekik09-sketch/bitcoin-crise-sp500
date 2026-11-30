@@ -451,7 +451,97 @@ ggsave("fig/06_correlation_glissante.png", graph_glissante,
 
 
 # 7. PORTEFEUILLES ------------------------------------------------------------
-# À compléter
+# Question : ajouter un peu de Bitcoin à un portefeuille d'actions réduit-il
+# les pertes en crise ? On compare des portefeuilles « S&P 500 + Bitcoin ».
+# Hypothèses simples : rééquilibrage chaque jour, aucun frais.
+# Ce sont des simulations sur le passé, pas un conseil d'investissement.
+
+## 7.1 Paramètres --------------------------------------------------------------
+poids_btc <- c(0, 0.05, 0.10, 0.20)   # part du Bitcoin : 0 %, 5 %, 10 %, 20 %
+jours_an  <- 252                      # jours de bourse par an (convention)
+
+etiquettes <- paste0(round(100 * poids_btc), " % Bitcoin")
+etiquettes[1] <- "S&P 500 seul"
+
+## 7.2 Rendements des portefeuilles --------------------------------------------
+# Un portefeuille additionne des rendements SIMPLES (pas logarithmiques) :
+# on convertit donc avec exp(r) - 1 avant de pondérer.
+simples <- donnees |>
+  transmute(date, regime, crise,
+            s_sp  = exp(r_sp)  - 1,
+            s_btc = exp(r_btc) - 1)
+
+portefeuilles <- bind_rows(lapply(poids_btc, function(w) {
+  simples |>
+    mutate(poids     = w,
+           rendement = (1 - w) * s_sp + w * s_btc)   # rendement du jour
+})) |>
+  mutate(portefeuille = factor(poids, levels = poids_btc,
+                               labels = etiquettes)) |>
+  group_by(portefeuille) |>
+  arrange(date, .by_group = TRUE) |>
+  mutate(valeur    = 100 * cumprod(1 + rendement),   # base 100
+         plus_haut = cummax(valeur),
+         baisse    = valeur / plus_haut - 1) |>      # 0 = au plus haut
+  ungroup()
+
+## 7.3 Tableau comparatif -------------------------------------------------------
+resultats_port <- portefeuilles |>
+  group_by(portefeuille) |>
+  summarise(rendement_annuel = (last(valeur) / 100)^(jours_an / n()) - 1,
+            volatilite       = sd(rendement) * sqrt(jours_an),
+            creux_max        = min(baisse),                     # pire baisse
+            volat_crise      = sd(rendement[crise]) * sqrt(jours_an),
+            pire_jour_crise  = min(rendement[crise]),
+            cumul_crise      = prod(1 + rendement[crise]) - 1,  # jours de crise
+            .groups = "drop")
+
+resultats_port |>
+  mutate(across(-portefeuille, ~ percent(.x, accuracy = 0.1))) |>
+  print(width = Inf)
+
+write_csv(resultats_port, "data/portefeuilles.csv")
+
+## 7.4 Graphique 1 : valeur des portefeuilles (base 100) -----------------------
+# Dégradé du bleu (S&P 500 seul) à l'orange (plus de Bitcoin) : mêmes couleurs
+palette_port <- colorRampPalette(c(couleurs[["S&P 500"]],
+                                   couleurs[["Bitcoin"]]))(length(poids_btc))
+names(palette_port) <- etiquettes
+
+graph_valeur <- ggplot(portefeuilles, aes(date, valeur, colour = portefeuille)) +
+  geom_rect(data = episodes,                         # zones grises = crises
+            aes(xmin = debut, xmax = fin, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE,
+            fill = couleurs[["Crise"]], alpha = 0.25) +
+  geom_line(linewidth = 1.2) +
+  scale_colour_manual(values = palette_port) +
+  scale_y_log10(labels = label_number(big.mark = " ")) +
+  labs(title    = "Valeur des portefeuilles S&P 500 + Bitcoin",
+       subtitle = "Base 100, échelle logarithmique, rééquilibrage quotidien ; gris = crises",
+       x = NULL, y = "Valeur (base 100)",
+       caption = "Source : Yahoo Finance")
+
+print(graph_valeur)
+ggsave("fig/07_valeur.png", graph_valeur, width = 14, height = 7, dpi = 150)
+
+## 7.5 Graphique 2 : baisse depuis le plus haut --------------------------------
+# C'est le graphique clé : en crise, la baisse est-elle plus faible
+# quand on ajoute du Bitcoin ?
+graph_baisse <- ggplot(portefeuilles, aes(date, baisse, colour = portefeuille)) +
+  geom_rect(data = episodes,
+            aes(xmin = debut, xmax = fin, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE,
+            fill = couleurs[["Crise"]], alpha = 0.25) +
+  geom_line(linewidth = 1.2) +
+  scale_colour_manual(values = palette_port) +
+  scale_y_continuous(labels = percent) +
+  labs(title    = "Le Bitcoin réduit-il la baisse du portefeuille ?",
+       subtitle = "Baisse depuis le plus haut précédent ; gris = crises",
+       x = NULL, y = "Baisse depuis le plus haut",
+       caption = "Source : Yahoo Finance")
+
+print(graph_baisse)
+ggsave("fig/07_baisse.png", graph_baisse, width = 14, height = 7, dpi = 150)
 
 
 # 8. ROBUSTESSE ---------------------------------------------------------------
