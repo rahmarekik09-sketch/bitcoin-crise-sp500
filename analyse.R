@@ -385,7 +385,69 @@ ggsave("fig/05_correlation.png", graph_correl,
 
 
 # 6. CORRÉLATION GLISSANTE ----------------------------------------------------
-# À compléter
+# Question : le lien entre le Bitcoin et le S&P 500 est-il stable dans le temps,
+# ou monte-t-il pendant les crises ? On recalcule la corrélation jour après
+# jour sur les 60 derniers jours de bourse (environ 3 mois).
+
+## 6.1 Paramètre : taille de la fenêtre ----------------------------------------
+fenetre <- 60            # 60 jours de bourse ≈ 3 mois (convention)
+
+## 6.2 Corrélation sur fenêtre glissante ---------------------------------------
+# rollapplyr() fait glisser une fenêtre ; « r » = alignée à droite : la valeur
+# d'un jour utilise ce jour et les 59 précédents (aucune information du futur).
+# Les 59 premiers jours n'ont pas assez d'historique : ils sont retirés.
+glissante <- donnees |>
+  mutate(correl = rollapplyr(cbind(r_sp, r_btc),
+                             width = fenetre,
+                             FUN = function(x) cor(x[, 1], x[, 2]),
+                             by.column = FALSE,
+                             fill = NA)) |>
+  filter(!is.na(correl)) |>
+  select(date, regime, correl)
+
+## 6.3 Résumé par régime -------------------------------------------------------
+# « regime » = situation du dernier jour de la fenêtre
+correl_totale <- correlations$correlation[correlations$regime == "Ensemble"]
+
+resume_glissante <- glissante |>
+  group_by(regime) |>
+  summarise(jours          = n(),
+            correl_moyenne = mean(correl),
+            correl_min     = min(correl),
+            correl_max     = max(correl),
+            .groups = "drop") |>
+  mutate(across(c(correl_moyenne, correl_min, correl_max), ~ round(.x, 2)))
+
+print(resume_glissante)
+
+cat("Corrélation glissante la plus basse :",
+    round(min(glissante$correl), 2), "le",
+    format(glissante$date[which.min(glissante$correl)]), "\n")
+cat("Corrélation glissante la plus haute :",
+    round(max(glissante$correl), 2), "le",
+    format(glissante$date[which.max(glissante$correl)]), "\n")
+
+write_csv(glissante, "data/correlation_glissante.csv")
+
+## 6.4 Graphique : corrélation glissante ---------------------------------------
+graph_glissante <- ggplot(glissante, aes(date, correl)) +
+  geom_rect(data = episodes,                         # zones grises = crises
+            aes(xmin = debut, xmax = fin, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE,
+            fill = couleurs[["Crise"]], alpha = 0.25) +
+  geom_hline(yintercept = 0, linetype = "dashed",    # repère : aucun lien
+             colour = couleurs[["Crise"]], linewidth = 1) +
+  geom_hline(yintercept = correl_totale, linetype = "dotted",
+             colour = couleurs[["Crise"]], linewidth = 1) +
+  geom_line(colour = couleurs[["Bitcoin"]], linewidth = 1.2) +
+  labs(title    = "Le lien Bitcoin / S&P 500 change-t-il dans le temps ?",
+       subtitle = "Corrélation sur 60 jours ; gris = crises ; pointillé = toute la période",
+       x = NULL, y = "Corrélation glissante",
+       caption = "Source : Yahoo Finance")
+
+print(graph_glissante)
+ggsave("fig/06_correlation_glissante.png", graph_glissante,
+       width = 14, height = 7, dpi = 150)
 
 
 # 7. PORTEFEUILLES ------------------------------------------------------------
