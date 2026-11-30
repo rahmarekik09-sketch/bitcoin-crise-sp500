@@ -213,7 +213,92 @@ write_csv(donnees, "data/donnees_propres.csv")     # tableau final mis à jour
 
 
 # 4. DESCRIPTIF ET GRAPHIQUES -------------------------------------------------
-# À compléter
+
+## 4.1 Mise en forme : un tableau « long » ------------------------------------
+# Une ligne par date ET par actif : pratique pour comparer les deux actifs
+rendements <- donnees |>
+  select(date, regime, r_sp, r_btc) |>
+  pivot_longer(c(r_sp, r_btc),
+               names_to = "actif", values_to = "rendement") |>
+  mutate(actif = factor(if_else(actif == "r_sp", "S&P 500", "Bitcoin"),
+                        levels = c("Bitcoin", "S&P 500")))
+
+## 4.2 Statistiques descriptives par actif et par régime ----------------------
+stats <- rendements |>
+  group_by(actif, regime) |>
+  summarise(jours         = n(),                     # nombre de jours
+            moyenne       = mean(rendement),         # rendement moyen par jour
+            ecart_type    = sd(rendement),           # risque : variation typique
+            asymetrie     = skewness(rendement),     # < 0 : grosses baisses
+            aplatissement = kurtosis(rendement),     # > 3 : valeurs extrêmes
+            pire_jour     = min(rendement),          # pire rendement journalier
+            .groups = "drop")
+
+# Affichage lisible (pourcentages) ; le CSV garde les nombres bruts
+stats |>
+  mutate(across(c(moyenne, ecart_type, pire_jour),
+                ~ percent(.x, accuracy = 0.01))) |>
+  mutate(across(c(asymetrie, aplatissement), ~ round(.x, 2))) |>
+  print(width = Inf)
+
+write_csv(stats, "data/stats_descriptives.csv")
+
+## 4.3 Graphique 1 : évolution des prix (base 100) ----------------------------
+# Les deux actifs partent de 100 le premier jour : on compare des évolutions,
+# pas des niveaux de prix. Échelle logarithmique car le Bitcoin monte beaucoup.
+cours <- donnees |>
+  transmute(date,
+            `S&P 500` = 100 * sp_close  / sp_close[1],
+            Bitcoin   = 100 * btc_close / btc_close[1]) |>
+  pivot_longer(-date, names_to = "actif", values_to = "indice")
+
+graph_prix <- ggplot(cours, aes(date, indice, colour = actif)) +
+  geom_rect(data = episodes,                         # zones grises = crises
+            aes(xmin = debut, xmax = fin, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE,
+            fill = couleurs[["Crise"]], alpha = 0.25) +
+  geom_line(linewidth = 1.2) +
+  scale_colour_manual(values = couleurs) +
+  scale_y_log10(labels = label_number(big.mark = " ")) +
+  labs(title    = "Bitcoin et S&P 500 depuis 2018",
+       subtitle = "Base 100 au 1er jour, échelle logarithmique ; gris = crises",
+       x = NULL, y = "Indice (base 100)",
+       caption = "Source : Yahoo Finance")
+
+print(graph_prix)
+ggsave("fig/04_prix.png", graph_prix, width = 14, height = 7, dpi = 150)
+
+## 4.4 Graphique 2 : distribution des rendements journaliers ------------------
+# Même échelle pour les deux actifs : on voit que le Bitcoin varie bien plus.
+# coord_cartesian() zoome sans supprimer de données.
+graph_distrib <- ggplot(rendements, aes(rendement, fill = actif)) +
+  geom_density(alpha = 0.7, colour = NA) +
+  facet_wrap(~ actif, ncol = 1) +
+  scale_fill_manual(values = couleurs) +
+  scale_x_continuous(labels = percent) +
+  coord_cartesian(xlim = c(-0.15, 0.15)) +
+  labs(title    = "Le Bitcoin varie beaucoup plus que le S&P 500",
+       subtitle = "Distribution des rendements journaliers (zoom entre -15 % et +15 %)",
+       x = "Rendement journalier", y = "Densité",
+       caption = "Source : Yahoo Finance") +
+  theme(legend.position = "none")
+
+print(graph_distrib)
+ggsave("fig/04_distribution.png", graph_distrib,
+       width = 14, height = 9, dpi = 150)
+
+## 4.5 Graphique 3 : rendements en crise et hors crise ------------------------
+graph_regime <- ggplot(rendements, aes(regime, rendement, fill = actif)) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  scale_fill_manual(values = couleurs) +
+  scale_y_continuous(labels = percent) +
+  labs(title    = "Rendements journaliers : crise contre hors crise",
+       subtitle = "Boîte = 50 % des jours ; points = jours extrêmes",
+       x = NULL, y = "Rendement journalier",
+       caption = "Source : Yahoo Finance")
+
+print(graph_regime)
+ggsave("fig/04_regime.png", graph_regime, width = 14, height = 7, dpi = 150)
 
 
 # 5. CORRÉLATION ET RÉGRESSION ------------------------------------------------
