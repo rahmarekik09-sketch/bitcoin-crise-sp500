@@ -151,7 +151,65 @@ write_csv(donnees, "data/donnees_propres.csv")     # tableau final
 
 
 # 3. DÉFINITION DE LA CRISE ---------------------------------------------------
-# À compléter
+# Règle simple et objective : le S&P 500 est « en crise » quand il est au moins
+# 10 % sous son plus haut précédent (on parle de correction boursière).
+
+## 3.1 Paramètre de la crise ---------------------------------------------------
+seuil_crise <- -0.10     # -10 % par rapport au plus haut atteint jusque-là
+
+## 3.2 Baisse depuis le plus haut ----------------------------------------------
+# cummax() garde le plus haut du S&P 500 observé jusqu'à chaque date
+donnees <- donnees |>
+  mutate(plus_haut = cummax(sp_close),               # plus haut jusqu'ici
+         baisse    = sp_close / plus_haut - 1,       # 0 = au plus haut
+         crise     = baisse <= seuil_crise,          # TRUE = jour de crise
+         regime    = if_else(crise, "Crise", "Hors crise"))
+
+## 3.3 Numéroter les épisodes de crise -----------------------------------------
+# Un épisode = un cycle complet « sommet -> retour au sommet » pendant lequel
+# le S&P 500 est passé sous le seuil. Cela évite de couper une même crise en
+# plusieurs morceaux quand l'indice oscille autour de -10 %.
+donnees <- donnees |>
+  mutate(cycle   = cumsum(baisse == 0),              # nouveau cycle à chaque nouveau plus haut
+         episode = if_else(crise,
+                           match(cycle, unique(cycle[crise])),
+                           NA_integer_)) |>          # numéros 1, 2, 3...
+  select(-cycle)
+
+episodes <- donnees |>
+  filter(crise) |>
+  group_by(episode) |>
+  summarise(debut       = min(date),                 # premier jour de crise
+            fin         = max(date),                 # dernier jour de crise
+            jours       = n(),                       # nombre de jours
+            pire_baisse = min(baisse),               # creux de l'épisode
+            .groups = "drop")
+
+## 3.4 Contrôle ----------------------------------------------------------------
+cat("Jours de crise :", sum(donnees$crise), "sur", nrow(donnees),
+    "(", percent(mean(donnees$crise), accuracy = 0.1), ")\n")
+cat("Nombre d'épisodes de crise :", nrow(episodes), "\n")
+print(episodes, n = Inf)
+
+## 3.5 Graphique : baisse du S&P 500 et périodes de crise ----------------------
+graph_crise <- ggplot(donnees, aes(date, baisse)) +
+  geom_rect(data = episodes,                         # zones grises = crises
+            aes(xmin = debut, xmax = fin, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE,
+            fill = couleurs[["Crise"]], alpha = 0.25) +
+  geom_line(colour = couleurs[["S&P 500"]], linewidth = 1) +
+  geom_hline(yintercept = seuil_crise, linetype = "dashed",
+             colour = couleurs[["Crise"]], linewidth = 1) +
+  scale_y_continuous(labels = percent) +
+  labs(title    = "Quand le S&P 500 est-il en crise ?",
+       subtitle = "Zones grises : au moins 10 % sous le plus haut précédent",
+       x = NULL, y = "Baisse depuis le plus haut",
+       caption = "Source : Yahoo Finance")
+
+print(graph_crise)
+ggsave("fig/03_crise.png", graph_crise, width = 14, height = 7, dpi = 150)
+
+write_csv(donnees, "data/donnees_propres.csv")     # tableau final mis à jour
 
 
 # 4. DESCRIPTIF ET GRAPHIQUES -------------------------------------------------
