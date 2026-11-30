@@ -302,7 +302,86 @@ ggsave("fig/04_regime.png", graph_regime, width = 14, height = 7, dpi = 150)
 
 
 # 5. CORRÉLATION ET RÉGRESSION ------------------------------------------------
-# À compléter
+# Question : quand le S&P 500 est en crise, le Bitcoin bouge-t-il avec lui
+# (corrélation élevée) ou à part (corrélation faible ou négative) ?
+
+## 5.1 Corrélation en crise et hors crise ------------------------------------
+# Une corrélation proche de 1 : les deux actifs bougent ensemble (pas de
+# protection). Proche de 0 ou négative : le Bitcoin pourrait diversifier.
+correlations <- donnees |>
+  group_by(regime) |>
+  summarise(jours       = n(),
+            correlation = cor(r_sp, r_btc),          # corrélation de Pearson
+            .groups = "drop") |>
+  bind_rows(donnees |>                               # ligne « Ensemble »
+              summarise(regime      = "Ensemble",
+                        jours       = n(),
+                        correlation = cor(r_sp, r_btc))) |>
+  mutate(ic_bas  = tanh(atanh(correlation) - 1.96 / sqrt(jours - 3)),
+         ic_haut = tanh(atanh(correlation) + 1.96 / sqrt(jours - 3)))
+# ic_bas / ic_haut : intervalle de confiance à 95 % (transformation de Fisher)
+
+correlations |>
+  mutate(across(c(correlation, ic_bas, ic_haut), ~ round(.x, 2))) |>
+  print()
+
+write_csv(correlations, "data/correlations.csv")
+
+## 5.2 Régression avec interaction -------------------------------------------
+# r_btc = a + b * r_sp + c * crise + d * (r_sp * crise)
+# b : sensibilité du Bitcoin au S&P 500 hors crise
+# b + d : sensibilité du Bitcoin au S&P 500 en crise
+donnees_reg <- donnees |>
+  mutate(crise_num = as.integer(crise))              # 1 = crise, 0 = hors crise
+
+modele <- lm(r_btc ~ r_sp * crise_num, data = donnees_reg)
+
+## 5.3 Erreurs robustes (Newey-West, ou HAC) ----------------------------------
+# Les rendements ont une variance qui change dans le temps : les erreurs
+# standards classiques sont alors trop optimistes. Newey-West les corrige.
+# lag = 5 : on tolère un lien entre jours proches (environ une semaine).
+V_hac <- NeweyWest(modele, lag = 5, prewhite = FALSE)
+test_hac <- coeftest(modele, vcov. = V_hac)
+
+resultats <- tibble(terme      = rownames(test_hac),
+                    estimation = test_hac[, 1],
+                    erreur_std = test_hac[, 2],
+                    t          = test_hac[, 3],
+                    p_valeur   = test_hac[, 4])
+
+print(resultats, width = Inf)
+write_csv(resultats, "data/regression_hac.csv")
+
+## 5.4 Sensibilité du Bitcoin en crise (b + d) --------------------------------
+b <- coef(modele)
+beta_crise <- b[["r_sp"]] + b[["r_sp:crise_num"]]
+se_crise   <- sqrt(V_hac["r_sp", "r_sp"] +
+                   V_hac["r_sp:crise_num", "r_sp:crise_num"] +
+                   2 * V_hac["r_sp", "r_sp:crise_num"])
+
+cat("Sensibilité hors crise (b) :", round(b[["r_sp"]], 2), "\n")
+cat("Sensibilité en crise (b + d) :", round(beta_crise, 2),
+    "  IC 95 % : [", round(beta_crise - 1.96 * se_crise, 2), ";",
+    round(beta_crise + 1.96 * se_crise, 2), "]\n")
+
+## 5.5 Graphique : le Bitcoin suit-il le S&P 500 ? -----------------------------
+graph_correl <- ggplot(donnees, aes(r_sp, r_btc)) +
+  geom_point(colour = couleurs[["Crise"]], alpha = 0.35, size = 2) +
+  geom_smooth(method = "lm", formula = y ~ x,
+              colour = couleurs[["Bitcoin"]], fill = couleurs[["Bitcoin"]],
+              alpha = 0.25, linewidth = 1.5) +
+  facet_wrap(~ regime) +
+  scale_x_continuous(labels = percent) +
+  scale_y_continuous(labels = percent) +
+  labs(title    = "Le Bitcoin suit-il le S&P 500 ?",
+       subtitle = "Un point = un jour ; droite = tendance linéaire",
+       x = "Rendement du S&P 500", y = "Rendement du Bitcoin",
+       caption = "Source : Yahoo Finance")
+
+print(graph_correl)
+ggsave("fig/05_correlation.png", graph_correl,
+       width = 14, height = 7, dpi = 150)
+
 
 
 # 6. CORRÉLATION GLISSANTE ----------------------------------------------------
